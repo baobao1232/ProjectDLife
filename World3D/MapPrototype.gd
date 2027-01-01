@@ -61,7 +61,9 @@ func _process(delta: float) -> void:
 	_player.position.z += direction.y * 7.0 * delta
 	_player.position.x = clampf(_player.position.x, -half_extent_m, half_extent_m)
 	_player.position.z = clampf(_player.position.z, -half_extent_m, half_extent_m)
-	_player.position.y = _terrain_height_local(_player.position.x, _player.position.z)
+	var target_ground_y := _terrain_height_local(_player.position.x, _player.position.z)
+	# Smooth the vertical follow so DEM pixel variations do not make the avatar bounce.
+	_player.position.y = move_toward(_player.position.y, target_ground_y, 1.8 * delta)
 	if is_instance_valid(_camera):
 		_camera.global_position = _player.global_position + Vector3(24.0, 30.0, 24.0)
 		_camera.look_at(_player.global_position + Vector3(0.0, 1.0, 0.0), Vector3.UP)
@@ -171,9 +173,23 @@ func _sample_dem_elevation(lat: float, lon: float) -> float:
 	if not _dem_tiles.has(key):
 		return _center_elevation
 	var image: Image = _dem_tiles[key]
-	var px := clampi(int(floor((tile_position.x - tile_x) * image.get_width())), 0, image.get_width() - 1)
-	var py := clampi(int(floor((tile_position.y - tile_y) * image.get_height())), 0, image.get_height() - 1)
-	var color := image.get_pixel(px, py)
+	# Bilinear sampling avoids abrupt one-pixel height steps while walking.
+	var fx := clampf((tile_position.x - tile_x) * image.get_width() - 0.5, 0.0, float(image.get_width() - 1))
+	var fy := clampf((tile_position.y - tile_y) * image.get_height() - 0.5, 0.0, float(image.get_height() - 1))
+	var x0 := int(floor(fx))
+	var y0 := int(floor(fy))
+	var x1 := mini(x0 + 1, image.get_width() - 1)
+	var y1 := mini(y0 + 1, image.get_height() - 1)
+	var tx := fx - float(x0)
+	var ty := fy - float(y0)
+	var h00 := _decode_terrarium(image.get_pixel(x0, y0))
+	var h10 := _decode_terrarium(image.get_pixel(x1, y0))
+	var h01 := _decode_terrarium(image.get_pixel(x0, y1))
+	var h11 := _decode_terrarium(image.get_pixel(x1, y1))
+	return lerpf(lerpf(h00, h10, tx), lerpf(h01, h11, tx), ty)
+
+
+func _decode_terrarium(color: Color) -> float:
 	return round(color.r * 255.0) * 256.0 + round(color.g * 255.0) + color.b * 255.0 / 256.0 - 32768.0
 
 
@@ -211,8 +227,25 @@ func _build_terrain_mesh() -> void:
 	var terrain := MeshInstance3D.new()
 	terrain.name = "DEM_Terrain_400m"
 	terrain.mesh = tool.commit()
-	terrain.material_override = _make_material(Color(0.48, 0.61, 0.43), "ground")
+	var terrain_material := StandardMaterial3D.new()
+	terrain_material.albedo_color = Color(0.48, 0.61, 0.43)
+	terrain_material.roughness = 1.0
+	terrain_material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	terrain.material_override = terrain_material
 	_world_root.add_child(terrain)
+	# Opaque safety floor beneath DEM: the world never renders as an empty void.
+	var safety_floor := MeshInstance3D.new()
+	safety_floor.name = "GroundSafetyFallback"
+	var floor_mesh := PlaneMesh.new()
+	floor_mesh.size = Vector2(half_extent_m * 2.0, half_extent_m * 2.0)
+	safety_floor.mesh = floor_mesh
+	safety_floor.position.y = -2.0
+	var floor_material := StandardMaterial3D.new()
+	floor_material.albedo_color = Color(0.48, 0.61, 0.43)
+	floor_material.roughness = 1.0
+	floor_material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	safety_floor.material_override = floor_material
+	_world_root.add_child(safety_floor)
 	var body := StaticBody3D.new()
 	body.name = "TerrainCollision"
 	var collision := CollisionShape3D.new()
@@ -529,7 +562,7 @@ func _make_material(base: Color, pattern: String) -> ShaderMaterial:
 	var shader := Shader.new()
 	shader.code = """
 shader_type spatial;
-render_mode diffuse_burley, specular_schlick_ggx;
+render_mode diffuse_burley, specular_schlick_ggx, cull_disabled;
 uniform vec4 base_color : source_color = vec4(0.7, 0.6, 0.5, 1.0);
 uniform int pattern_kind = 0;
 varying vec2 surface_uv;
