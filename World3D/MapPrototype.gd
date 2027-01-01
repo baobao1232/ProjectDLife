@@ -200,12 +200,13 @@ func _build_terrain_mesh() -> void:
 			var b := Vector3(x1, _terrain_height_local(x1, z0), z0)
 			var c := Vector3(x1, _terrain_height_local(x1, z1), z1)
 			var d := Vector3(x0, _terrain_height_local(x0, z1), z1)
+			# Clockwise from above so generated normals face upward.
 			tool.set_uv(Vector2(0, 0)); tool.add_vertex(a)
+			tool.set_uv(Vector2(1, 1)); tool.add_vertex(c)
 			tool.set_uv(Vector2(1, 0)); tool.add_vertex(b)
-			tool.set_uv(Vector2(1, 1)); tool.add_vertex(c)
 			tool.set_uv(Vector2(0, 0)); tool.add_vertex(a)
-			tool.set_uv(Vector2(1, 1)); tool.add_vertex(c)
 			tool.set_uv(Vector2(0, 1)); tool.add_vertex(d)
+			tool.set_uv(Vector2(1, 1)); tool.add_vertex(c)
 	tool.generate_normals()
 	var terrain := MeshInstance3D.new()
 	terrain.name = "DEM_Terrain_400m"
