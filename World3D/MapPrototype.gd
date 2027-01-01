@@ -3,6 +3,10 @@ extends Node3D
 # Small real-world OSM prototype centered on the user's selected point in Can Tho.
 # Coordinates and footprints come from OpenStreetMap; missing building heights are inferred.
 const OVERPASS_URL := "https://overpass-api.de/api/interpreter"
+const TERRARIUM_URL := "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/%d/%d/%d.png"
+const DEM_ZOOM := 15
+const TERRAIN_CELLS := 100
+const TERRAIN_EXAGGERATION := 3.0
 const OSM_ATTRIBUTION := "© OpenStreetMap contributors"
 const METERS_PER_DEG_LAT := 110540.0
 const METERS_PER_DEG_LON := 111320.0
@@ -13,6 +17,10 @@ const METERS_PER_DEG_LON := 111320.0
 @export var request_on_start := true
 
 var _http: HTTPRequest
+var _dem_tiles: Dictionary = {}
+var _dem_pending := 0
+var _dem_failed := false
+var _center_elevation := 0.0
 var _status: Label
 var _player: Node3D
 var _camera: Camera3D
@@ -32,7 +40,7 @@ func _ready() -> void:
 	add_child(_http)
 	_http.request_completed.connect(_on_osm_request_completed)
 	if request_on_start:
-		_request_osm_data()
+		_request_dem_tiles()
 
 
 func _process(delta: float) -> void:
@@ -53,6 +61,7 @@ func _process(delta: float) -> void:
 	_player.position.z += direction.y * 7.0 * delta
 	_player.position.x = clampf(_player.position.x, -half_extent_m, half_extent_m)
 	_player.position.z = clampf(_player.position.z, -half_extent_m, half_extent_m)
+	_player.position.y = _terrain_height_local(_player.position.x, _player.position.z)
 	if is_instance_valid(_camera):
 		_camera.global_position = _player.global_position + Vector3(24.0, 30.0, 24.0)
 		_camera.look_at(_player.global_position + Vector3(0.0, 1.0, 0.0), Vector3.UP)
@@ -86,14 +95,129 @@ func _build_ground() -> void:
 	_world_root = Node3D.new()
 	_world_root.name = "GeneratedOSMWorld"
 	add_child(_world_root)
-	var ground := MeshInstance3D.new()
-	ground.name = "Ground"
-	var plane := PlaneMesh.new()
-	plane.size = Vector2(half_extent_m * 2.0, half_extent_m * 2.0)
-	ground.mesh = plane
-	ground.position.y = -0.12
-	ground.material_override = _make_material(Color(0.48, 0.61, 0.43), "ground")
-	_world_root.add_child(ground)
+
+
+func _request_dem_tiles() -> void:
+	_set_status("Đang tải dữ liệu địa hình DEM…")
+	var north := center_latitude + half_extent_m / METERS_PER_DEG_LAT
+	var south := center_latitude - half_extent_m / METERS_PER_DEG_LAT
+	var west := center_longitude - half_extent_m / (METERS_PER_DEG_LON * cos(deg_to_rad(center_latitude)))
+	var east := center_longitude + half_extent_m / (METERS_PER_DEG_LON * cos(deg_to_rad(center_latitude)))
+	var top_left := _lat_lon_to_tile(north, west)
+	var bottom_right := _lat_lon_to_tile(south, east)
+	var min_x := int(floor(top_left.x))
+	var max_x := int(floor(bottom_right.x))
+	var min_y := int(floor(top_left.y))
+	var max_y := int(floor(bottom_right.y))
+	for ty in range(min_y, max_y + 1):
+		for tx in range(min_x, max_x + 1):
+			var request := HTTPRequest.new()
+			request.timeout = 45.0
+			add_child(request)
+			request.request_completed.connect(_on_dem_tile_completed.bind(tx, ty, request))
+			_dem_pending += 1
+			var url := TERRARIUM_URL % [DEM_ZOOM, tx, ty]
+			var error := request.request(url)
+			if error != OK:
+				_dem_pending -= 1
+				_dem_failed = true
+				request.queue_free()
+	if _dem_pending == 0:
+		_finish_dem_loading()
+
+
+func _on_dem_tile_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray, tile_x: int, tile_y: int, request: HTTPRequest) -> void:
+	if result == HTTPRequest.RESULT_SUCCESS and response_code == 200:
+		var tile_image := Image.new()
+		if tile_image.load_png_from_buffer(body) == OK:
+			_dem_tiles["%d_%d" % [tile_x, tile_y]] = tile_image
+		else:
+			_dem_failed = true
+	else:
+		_dem_failed = true
+	_dem_pending -= 1
+	request.queue_free()
+	if _dem_pending <= 0:
+		_finish_dem_loading()
+
+
+func _finish_dem_loading() -> void:
+	if _dem_tiles.is_empty():
+		_dem_failed = true
+		_center_elevation = 0.0
+	else:
+		_center_elevation = _sample_dem_elevation(center_latitude, center_longitude)
+	_build_terrain_mesh()
+	if _dem_failed:
+		_set_status("Không tải đủ DEM; đang dùng mặt phẳng dự phòng. Tiếp tục tải OSM…")
+	else:
+		_set_status("Đã tải DEM địa hình • độ cao hiển thị phóng đại %.1fx • đang tải OSM…" % TERRAIN_EXAGGERATION)
+	_request_osm_data()
+
+
+func _lat_lon_to_tile(lat: float, lon: float) -> Vector2:
+	var n := pow(2.0, float(DEM_ZOOM))
+	var lat_rad := deg_to_rad(clampf(lat, -85.0, 85.0))
+	var x := (lon + 180.0) / 360.0 * n
+	var y := (1.0 - asinh(tan(lat_rad)) / PI) * 0.5 * n
+	return Vector2(x, y)
+
+
+func _sample_dem_elevation(lat: float, lon: float) -> float:
+	var tile_position := _lat_lon_to_tile(lat, lon)
+	var tile_x := int(floor(tile_position.x))
+	var tile_y := int(floor(tile_position.y))
+	var key := "%d_%d" % [tile_x, tile_y]
+	if not _dem_tiles.has(key):
+		return _center_elevation
+	var image: Image = _dem_tiles[key]
+	var px := clampi(int(floor((tile_position.x - tile_x) * image.get_width())), 0, image.get_width() - 1)
+	var py := clampi(int(floor((tile_position.y - tile_y) * image.get_height())), 0, image.get_height() - 1)
+	var color := image.get_pixel(px, py)
+	return round(color.r * 255.0) * 256.0 + round(color.g * 255.0) + color.b * 255.0 / 256.0 - 32768.0
+
+
+func _terrain_height_local(x: float, z: float) -> float:
+	if _dem_tiles.is_empty():
+		return 0.0
+	var lat := center_latitude - z / METERS_PER_DEG_LAT
+	var lon := center_longitude + x / (METERS_PER_DEG_LON * cos(deg_to_rad(center_latitude)))
+	return (_sample_dem_elevation(lat, lon) - _center_elevation) * TERRAIN_EXAGGERATION
+
+
+func _build_terrain_mesh() -> void:
+	var tool := SurfaceTool.new()
+	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var cells := TERRAIN_CELLS
+	var step := (half_extent_m * 2.0) / float(cells)
+	for iz in range(cells):
+		for ix in range(cells):
+			var x0 := -half_extent_m + ix * step
+			var x1 := x0 + step
+			var z0 := -half_extent_m + iz * step
+			var z1 := z0 + step
+			var a := Vector3(x0, _terrain_height_local(x0, z0), z0)
+			var b := Vector3(x1, _terrain_height_local(x1, z0), z0)
+			var c := Vector3(x1, _terrain_height_local(x1, z1), z1)
+			var d := Vector3(x0, _terrain_height_local(x0, z1), z1)
+			tool.set_uv(Vector2(0, 0)); tool.add_vertex(a)
+			tool.set_uv(Vector2(1, 0)); tool.add_vertex(b)
+			tool.set_uv(Vector2(1, 1)); tool.add_vertex(c)
+			tool.set_uv(Vector2(0, 0)); tool.add_vertex(a)
+			tool.set_uv(Vector2(1, 1)); tool.add_vertex(c)
+			tool.set_uv(Vector2(0, 1)); tool.add_vertex(d)
+	tool.generate_normals()
+	var terrain := MeshInstance3D.new()
+	terrain.name = "DEM_Terrain_400m"
+	terrain.mesh = tool.commit()
+	terrain.material_override = _make_material(Color(0.48, 0.61, 0.43), "ground")
+	_world_root.add_child(terrain)
+	var body := StaticBody3D.new()
+	body.name = "TerrainCollision"
+	var collision := CollisionShape3D.new()
+	collision.shape = terrain.mesh.create_trimesh_shape()
+	body.add_child(collision)
+	_world_root.add_child(body)
 
 
 func _build_player() -> void:
@@ -247,10 +371,12 @@ func _make_walls(points: PackedVector2Array, height: float) -> ArrayMesh:
 		var a := points[i]
 		var b := points[(i + 1) % points.size()]
 		var length := a.distance_to(b)
-		var a0 := Vector3(a.x, 0.0, a.y)
-		var b0 := Vector3(b.x, 0.0, b.y)
-		var a1 := Vector3(a.x, height, a.y)
-		var b1 := Vector3(b.x, height, b.y)
+		var base_a := _terrain_height_local(a.x, a.y)
+		var base_b := _terrain_height_local(b.x, b.y)
+		var a0 := Vector3(a.x, base_a, a.y)
+		var b0 := Vector3(b.x, base_b, b.y)
+		var a1 := Vector3(a.x, base_a + height, a.y)
+		var b1 := Vector3(b.x, base_b + height, b.y)
 		tool.set_uv(Vector2(distance_along * 0.45, 0.0)); tool.add_vertex(a0)
 		tool.set_uv(Vector2((distance_along + length) * 0.45, 0.0)); tool.add_vertex(b0)
 		tool.set_uv(Vector2((distance_along + length) * 0.45, height * 0.45)); tool.add_vertex(b1)
@@ -270,7 +396,7 @@ func _make_roof(points: PackedVector2Array, height: float) -> ArrayMesh:
 		for j in range(3):
 			var p := points[indices[i + j]]
 			tool.set_uv(Vector2(p.x * 0.7, p.y * 0.7))
-			tool.add_vertex(Vector3(p.x, height, p.y))
+			tool.add_vertex(Vector3(p.x, _terrain_height_local(p.x, p.y) + height, p.y))
 	tool.generate_normals()
 	return tool.commit()
 
@@ -281,17 +407,19 @@ func _make_building_collision_mesh(points: PackedVector2Array, height: float) ->
 	for i in range(points.size()):
 		var a := points[i]
 		var b := points[(i + 1) % points.size()]
-		var a0 := Vector3(a.x, 0.0, a.y)
-		var b0 := Vector3(b.x, 0.0, b.y)
-		var a1 := Vector3(a.x, height, a.y)
-		var b1 := Vector3(b.x, height, b.y)
+		var base_a := _terrain_height_local(a.x, a.y)
+		var base_b := _terrain_height_local(b.x, b.y)
+		var a0 := Vector3(a.x, base_a, a.y)
+		var b0 := Vector3(b.x, base_b, b.y)
+		var a1 := Vector3(a.x, base_a + height, a.y)
+		var b1 := Vector3(b.x, base_b + height, b.y)
 		tool.add_vertex(a0); tool.add_vertex(b0); tool.add_vertex(b1)
 		tool.add_vertex(a0); tool.add_vertex(b1); tool.add_vertex(a1)
 	var roof_indices := Geometry2D.triangulate_polygon(points)
 	for i in range(0, roof_indices.size(), 3):
 		for j in range(3):
 			var p := points[roof_indices[i + j]]
-			tool.add_vertex(Vector3(p.x, height, p.y))
+			tool.add_vertex(Vector3(p.x, _terrain_height_local(p.x, p.y) + height, p.y))
 	tool.generate_normals()
 	return tool.commit()
 
@@ -321,7 +449,7 @@ func _add_road(tags: Dictionary, geometry: Array) -> void:
 		var b2 := b - side
 		for p in [a1, a2, b2, a1, b2, b1]:
 			tool.set_uv(Vector2(p.x * 0.25, p.y * 0.25))
-			tool.add_vertex(Vector3(p.x, 0.015, p.y))
+			tool.add_vertex(Vector3(p.x, _terrain_height_local(p.x, p.y) + 0.035, p.y))
 	tool.generate_normals()
 	var instance := MeshInstance3D.new()
 	instance.name = "OSM_Road_%d" % _road_count
@@ -345,7 +473,7 @@ func _add_area(geometry: Array, material: Material, y: float) -> void:
 	for index in indices:
 		var p := points[index]
 		tool.set_uv(Vector2(p.x * 0.2, p.y * 0.2))
-		tool.add_vertex(Vector3(p.x, y, p.y))
+		tool.add_vertex(Vector3(p.x, _terrain_height_local(p.x, p.y) + 0.04, p.y))
 	tool.generate_normals()
 	var instance := MeshInstance3D.new()
 	instance.mesh = tool.commit()
