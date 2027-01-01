@@ -6,7 +6,10 @@ Prototype branch: `feature/osm-isometric-prototype`
 
 - Tâm: `10.039201113512261, 105.7768454760572`
 - Phạm vi: khoảng 400 × 400 m (bán kính 200 m quanh tâm)
-- Nguồn dữ liệu: OpenStreetMap Overpass API
+- Phạm vi: 400 × 400 m (200 m mỗi hướng tính từ tâm).
+- Nguồn dữ liệu bản đồ: OpenStreetMap Overpass API.
+- Nguồn cao độ: AWS Terrain Tiles (Terrarium PNG), giải mã RGB thành mét cao độ; lưới địa hình 100 × 100 ô.
+- Độ chênh cao hiển thị hiện được phóng đại 3 lần để dễ quan sát; cao độ DEM gốc vẫn là dữ liệu tham chiếu.
 - Dữ liệu dùng: footprint nhà theo từng OSM way, đường, một số vùng cây xanh/mặt nước.
 - Công trình giữ OSM way ID và tags trong metadata. Footprint không bị thay bằng mẫu nhà ngẫu nhiên.
 - Chiều cao ưu tiên tag `height`, tiếp theo `building:levels`; chỉ khi thiếu mới dùng chiều cao suy luận 5.5 m.
@@ -23,6 +26,7 @@ Scene prototype độc lập, không thay main scene 2D và không sửa hệ th
 
 ## Kiến trúc hiện tại
 
+- Mesh địa hình được dựng từ mẫu cao độ Terrarium, có collision; đường, vùng phủ và chân công trình bám theo cao độ địa hình.
 - Mesh công trình được dựng trực tiếp từ polygon OSM bằng code.
 - Không dùng PNG/JPG texture cho map. Shader tạo pattern vật liệu từ UV (gạch, mái, bề mặt đường/đất).
 - Mỗi công trình có node riêng, metadata `osm_id` và `osm_tags`.
@@ -32,3 +36,5 @@ Scene prototype độc lập, không thay main scene 2D và không sửa hệ th
 ## Attribution
 
 © OpenStreetMap contributors — https://www.openstreetmap.org/copyright
+
+Elevation tiles: AWS Open Data Terrain Tiles / Tilezen Terrarium. Dữ liệu tổng hợp từ các nguồn DEM; xem https://github.com/tilezen/joerd/blob/master/docs/attribution.md
