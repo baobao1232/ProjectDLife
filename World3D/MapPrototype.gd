@@ -193,6 +193,7 @@ func _on_osm_request_completed(result: int, response_code: int, _headers: Packed
 		elif tags.get("natural", "") == "water":
 			_add_area(geometry, _make_material(Color(0.28, 0.58, 0.68), "water"), 0.025)
 	_set_status("OSM đã tải • %d công trình • %d đoạn đường\n%s" % [_building_count, _road_count, OSM_ATTRIBUTION])
+	_export_generated_glb()
 
 
 func _add_building(osm_id: int, tags: Dictionary, geometry: Array) -> void:
@@ -429,6 +430,7 @@ void fragment() {
 }
 """
 	var material := ShaderMaterial.new()
+	material.resource_name = "DLife_" + pattern
 	material.shader = shader
 	material.set_shader_parameter("base_color", base)
 	var kind := 0
@@ -446,3 +448,45 @@ func _set_status(message: String) -> void:
 	if is_instance_valid(_status):
 		_status.text = message
 	print("[DLife 3D Map] ", message)
+
+
+func _export_generated_glb() -> void:
+	var output_directory := "user://GeneratedMap"
+	var absolute_directory := ProjectSettings.globalize_path(output_directory)
+	var directory_error := DirAccess.make_dir_recursive_absolute(absolute_directory)
+	if directory_error != OK and directory_error != ERR_ALREADY_EXISTS:
+		_set_status("Tải map xong nhưng không tạo được thư mục GLB: " + error_string(directory_error))
+		return
+	var export_root := Node3D.new()
+	export_root.name = "CanThoOSM400m"
+	var copied_world := _world_root.duplicate() as Node3D
+	export_root.add_child(copied_world)
+	_convert_export_materials(export_root)
+	var document := GLTFDocument.new()
+	var state := GLTFState.new()
+	var append_error := document.append_from_scene(export_root, state)
+	if append_error != OK:
+		export_root.free()
+		_set_status("Tạo GLB thất bại: " + error_string(append_error))
+		return
+	var output_path := output_directory + "/can_tho_400m.glb"
+	var write_error := document.write_to_filesystem(state, output_path)
+	export_root.free()
+	if write_error == OK:
+		_set_status("OSM: %d công trình • %d đoạn đường\nĐã xuất GLB không texture: %s\n%s" % [_building_count, _road_count, output_path, OSM_ATTRIBUTION])
+	else:
+		_set_status("Tải map xong nhưng xuất GLB lỗi: " + error_string(write_error))
+
+
+func _convert_export_materials(node: Node) -> void:
+	if node is MeshInstance3D and node.material_override is ShaderMaterial:
+		var source := node.material_override as ShaderMaterial
+		var standard := StandardMaterial3D.new()
+		standard.resource_name = source.resource_name
+		var color: Variant = source.get_shader_parameter("base_color")
+		if color is Color:
+			standard.albedo_color = color
+		standard.roughness = 0.88
+		node.material_override = standard
+	for child in node.get_children():
+		_convert_export_materials(child)
