@@ -13,7 +13,7 @@ const METERS_PER_DEG_LON := 111320.0
 @export var request_on_start := true
 
 var _http: HTTPRequest
-var _status: Label3D
+var _status: Label
 var _player: Node3D
 var _camera: Camera3D
 var _world_root: Node3D
@@ -146,13 +146,12 @@ func _build_hud() -> void:
 	label.add_theme_color_override("font_color", Color(0.12, 0.16, 0.18))
 	label.text = "DLife 3D • Cần Thơ | WASD di chuyển | Camera isometric"
 	canvas.add_child(label)
-	_status = Label3D.new()
-	_status.position = Vector3(-half_extent_m + 5.0, 2.0, -half_extent_m + 5.0)
-	_status.font_size = 48
-	_status.pixel_size = 0.004
-	_status.modulate = Color(0.12, 0.16, 0.18)
+	_status = Label.new()
+	_status.position = Vector2(16.0, 42.0)
+	_status.add_theme_font_size_override("font_size", 15)
+	_status.add_theme_color_override("font_color", Color(0.12, 0.16, 0.18))
 	_status.text = "Đang tải dữ liệu OpenStreetMap…"
-	add_child(_status)
+	canvas.add_child(_status)
 
 
 func _request_osm_data() -> void:
